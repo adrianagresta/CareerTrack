@@ -51,6 +51,29 @@ interface ParsedJobDetails {
   workLocation: string;
 }
 
+interface LegacyApplicationRow {
+  id: string | number;
+  company: string;
+  position: string;
+  status: string | null;
+  status_date?: string | null;
+  applied_date?: string | null;
+  url: string | null;
+  location: string | null;
+  location_type: string | null;
+  salary: string | null;
+  salary_min: number | null;
+  salary_max: number | null;
+  desired_salary_min: number | null;
+  desired_salary_max: number | null;
+  notes: string | null;
+  pdf_data: string | null;
+  version: number | null;
+  is_deleted: number | null;
+  updated_at: number | null;
+  created_at: string | number | null;
+}
+
 /**
  * Allows only public HTTP(S) URLs, checking every resolved address to prevent
  * the job-page browser from reaching local or private network services.
@@ -288,7 +311,7 @@ try {
     if (idColumn && idColumn.type === 'INTEGER') {
       console.log("Migrating database: Changing ID from INTEGER to TEXT");
       // Backup data
-      const data = db.prepare("SELECT * FROM applications").all();
+      const data = db.prepare<[], LegacyApplicationRow>("SELECT * FROM applications").all();
       // Drop and recreate
       db.exec("DROP TABLE applications");
       db.exec(`

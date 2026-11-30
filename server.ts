@@ -4,11 +4,271 @@ import Database from "better-sqlite3";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import * as fs from "fs";
-import puppeteer from "puppeteer";
+import puppeteer, { type HTTPRequest } from "puppeteer";
 import * as os from "os";
+import { lookup } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const blockedAddressRanges = new BlockList();
+const blockedAddressSubnets: Array<[string, number, "ipv4" | "ipv6"]> = [
+  ["0.0.0.0", 8, "ipv4"],
+  ["10.0.0.0", 8, "ipv4"],
+  ["100.64.0.0", 10, "ipv4"],
+  ["127.0.0.0", 8, "ipv4"],
+  ["169.254.0.0", 16, "ipv4"],
+  ["172.16.0.0", 12, "ipv4"],
+  ["192.0.0.0", 24, "ipv4"],
+  ["192.0.2.0", 24, "ipv4"],
+  ["192.88.99.0", 24, "ipv4"],
+  ["192.168.0.0", 16, "ipv4"],
+  ["198.18.0.0", 15, "ipv4"],
+  ["198.51.100.0", 24, "ipv4"],
+  ["203.0.113.0", 24, "ipv4"],
+  ["224.0.0.0", 4, "ipv4"],
+  ["240.0.0.0", 4, "ipv4"],
+  ["::", 128, "ipv6"],
+  ["::1", 128, "ipv6"],
+  ["64:ff9b::", 96, "ipv6"],
+  ["100::", 64, "ipv6"],
+  ["2001:db8::", 32, "ipv6"],
+  ["fc00::", 7, "ipv6"],
+  ["fe80::", 10, "ipv6"],
+  ["ff00::", 8, "ipv6"],
+];
+for (const [address, prefix, family] of blockedAddressSubnets) {
+  blockedAddressRanges.addSubnet(address, prefix, family);
+}
+
+interface ParsedJobDetails {
+  jobTitle: string;
+  companyName: string;
+  maxSalary: number | null;
+  minSalary: number | null;
+  locationType: "OnSite" | "Hybrid" | "Remote";
+  workLocation: string;
+}
+
+/**
+ * Allows only public HTTP(S) URLs, checking every resolved address to prevent
+ * the job-page browser from reaching local or private network services.
+ */
+async function isSafePublicHttpUrl(rawUrl: string, hostCache: Map<string, Promise<boolean>>): Promise<boolean> {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+
+  if (
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    url.username ||
+    url.password ||
+    (url.port && url.port !== "80" && url.port !== "443")
+  ) {
+    return false;
+  }
+
+  const hostname = url.hostname.toLowerCase();
+  if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local")) {
+    return false;
+  }
+
+  let hostCheck = hostCache.get(hostname);
+  if (!hostCheck) {
+    hostCheck = (async () => {
+      const addresses = isIP(hostname)
+        ? [{ address: hostname, family: isIP(hostname) }]
+        : await lookup(hostname, { all: true, verbatim: true });
+
+      // Reject mapped IPv6 addresses separately; adding their subnet to BlockList also matches IPv4 lookups.
+      return addresses.length > 0 && addresses.every(({ address, family }) =>
+        !(family === 6 && address.toLowerCase().startsWith("::ffff:")) &&
+        !blockedAddressRanges.check(address, family === 4 ? "ipv4" : "ipv6")
+      );
+    })();
+    hostCache.set(hostname, hostCheck);
+  }
+
+  try {
+    return await hostCheck;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Retrieves visible job-posting text, using Built In's job-body container when
+ * applicable. Throws when the page cannot be loaded or has no usable text.
+ */
+async function fetchJobDescription(url: string): Promise<string> {
+  let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined;
+  try {
+    browser = await puppeteer.launch({
+      headless: true,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+
+    const page = await browser.newPage();
+    const hostCache = new Map<string, Promise<boolean>>();
+    await page.setRequestInterception(true);
+    page.on("request", request => void continuePublicPageRequest(request, hostCache));
+
+    await page.goto(url, { waitUntil: "networkidle2", timeout: 30000 });
+    const hostname = new URL(url).hostname.toLowerCase();
+    const isBuiltin = hostname === "builtin.com" || hostname.endsWith(".builtin.com");
+    let description: string;
+
+    if (isBuiltin) {
+      const selector = 'div[x-ref^="job-post-body-"]';
+      await page.waitForSelector(selector, { timeout: 10000 });
+      description = await page.$eval(selector, element => (element as HTMLElement).innerText.trim());
+    } else {
+      description = await page.evaluate(() => document.body?.innerText.trim() ?? "");
+    }
+
+    if (!description) {
+      throw new Error("No visible job description text was found on the page.");
+    }
+    return description;
+  } finally {
+    if (browser) {
+      await browser.close();
+    }
+  }
+}
+
+/**
+ * Continues only public-network page requests and aborts unsafe destinations.
+ */
+async function continuePublicPageRequest(
+  request: HTTPRequest,
+  hostCache: Map<string, Promise<boolean>>,
+): Promise<void> {
+  try {
+    const requestUrl = request.url();
+    if (requestUrl.startsWith("data:") || requestUrl.startsWith("blob:")) {
+      await request.continue();
+    } else if (await isSafePublicHttpUrl(requestUrl, hostCache)) {
+      await request.continue();
+    } else {
+      await request.abort("blockedbyclient");
+    }
+  } catch (error) {
+    logError(error);
+    try {
+      await request.abort("failed");
+    } catch (abortError) {
+      logError(abortError);
+    }
+  }
+}
+
+/**
+ * Sends extracted job text to the local LM Studio OpenAI-compatible endpoint
+ * and validates the model's structured job details response.
+ */
+async function parseJobDescription(description: string): Promise<ParsedJobDetails> {
+  const systemPrompt = 'The prompts you receive will consist of job descriptions (either plain text or as an HTML snipped). Parse out job title as jobTitle, company name as companyName, max salary offered as maxSalary, min salary offered as minSalary, job location type as locationType, and work location as workLocation. Valid values for locationType are OnSite for on site jobs, Hybrid for jobs with a hybrid work schedule, or Remote for jobs offering fully remote work. If the job is OnSite or Hybrid, list a single work location for the job giving preference to the city of chicago or surrounding suburbs. If the job is Remote, give workLocation as an empty string.';
+  const response = await fetch("http://127.0.0.1:1234/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(120000),
+    body: JSON.stringify({
+      model: "qwen2.5-coder-7b-instruct",
+      temperature: 0.1,
+      response_format: {
+        type: "json_schema",
+        json_schema: {
+          name: "job_details",
+          strict: true,
+          schema: {
+            type: "object",
+            properties: {
+              jobTitle: { type: "string" },
+              companyName: { type: "string" },
+              maxSalary: { type: ["number", "null"] },
+              minSalary: { type: ["number", "null"] },
+              locationType: { type: "string", enum: ["OnSite", "Hybrid", "Remote"] },
+              workLocation: { type: "string" },
+            },
+            required: ["jobTitle", "companyName", "maxSalary", "minSalary", "locationType", "workLocation"],
+            additionalProperties: false,
+          },
+        },
+      },
+      messages: [
+        { role: "system", content: systemPrompt },
+        {
+          role: "user",
+          content: `Job description:\n${description}\n\nReturn a JSON object with jobTitle, companyName, maxSalary, minSalary, locationType, and workLocation. Use numeric values (not formatted strings) for salaries and null when a salary is not stated.`,
+        },
+      ],
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`LM Studio returned ${response.status}: ${await response.text()}`);
+  }
+
+  const completion = await response.json() as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const content = completion.choices?.[0]?.message?.content;
+  if (!content) {
+    throw new Error("LM Studio returned an empty completion.");
+  }
+
+  const parsed = JSON.parse(content) as Partial<ParsedJobDetails>;
+  const validLocationTypes = ["OnSite", "Hybrid", "Remote"];
+  const validSalary = (value: unknown): value is number | null =>
+    value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0);
+
+  if (
+    typeof parsed.jobTitle !== "string" ||
+    typeof parsed.companyName !== "string" ||
+    !validSalary(parsed.maxSalary) ||
+    !validSalary(parsed.minSalary) ||
+    typeof parsed.locationType !== "string" ||
+    !validLocationTypes.includes(parsed.locationType) ||
+    typeof parsed.workLocation !== "string"
+  ) {
+    throw new Error("LM Studio returned job details in an unexpected format.");
+  }
+
+  return parsed as ParsedJobDetails;
+}
+
+/**
+ * Validates the requested job URL, retrieves its visible description, and
+ * returns validated details from LM Studio; failures are reported as JSON.
+ */
+async function handleParseJobRequest(req: express.Request, res: express.Response): Promise<void> {
+  const { url } = req.body as { url?: unknown };
+  if (typeof url !== "string" || !url.trim()) {
+    res.status(400).json({ error: "A job URL is required." });
+    return;
+  }
+
+  try {
+    if (!await isSafePublicHttpUrl(url, new Map())) {
+      res.status(400).json({ error: "Enter a valid public HTTP or HTTPS job URL." });
+      return;
+    }
+
+    const description = await fetchJobDescription(url);
+    const jobDetails = await parseJobDescription(description);
+    res.json(jobDetails);
+  } catch (error) {
+    logError(error);
+    res.status(502).json({
+      error: error instanceof Error ? error.message : "Failed to parse the job posting.",
+    });
+  }
+}
 
 function logError(err: any) {
   const msg = `${new Date().toISOString()} - ${err.stack || err}\n`;
@@ -181,6 +441,7 @@ async function startServer() {
   const PORT = 3000;
 
   app.use(express.json({ limit: '10mb' }));
+  app.post("/api/parse-job", handleParseJobRequest);
 
   // Sync Endpoint
   app.post("/api/sync", (req, res) => {

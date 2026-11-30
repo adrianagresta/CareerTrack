@@ -158,10 +158,14 @@ export async function getDirtyApplications(): Promise<JobApplication[]> {
   return allApps.filter(app => app.dirty === 1 && !app.is_deleted);
 }
 
-export async function clearDirty(id: string) {
+/**
+ * Clears a record's dirty flag, optionally only if it has not changed since a
+ * sync request captured its timestamp.
+ */
+export async function clearDirty(id: string, expectedUpdatedAt?: number) {
   const db = await getDB();
   const app = await db.get('applications', id);
-  if (app) {
+  if (app && (expectedUpdatedAt === undefined || app.updated_at === expectedUpdatedAt)) {
     app.dirty = 0;
     await db.put('applications', app);
   }
@@ -191,15 +195,23 @@ export async function getPendingChanges(lastSyncVersion: number): Promise<JobApp
   // A more robust way would be a separate 'outbox' store.
 }
 
-export async function applyServerChanges(changes: JobApplication[], interviewChanges?: any[]) {
+/**
+ * Applies newer server records locally and returns the number of active
+ * applications newly inserted from the server.
+ */
+export async function applyServerChanges(changes: JobApplication[], interviewChanges?: any[]): Promise<number> {
   const db = await getDB();
 
   // Apply application changes
   const appTx = db.transaction('applications', 'readwrite');
+  let newApplicationCount = 0;
   for (const change of changes) {
     const local = await appTx.store.get(change.id);
     if (!local || change.updated_at >= local.updated_at) {
       await appTx.store.put(change);
+      if (!local && !change.is_deleted) {
+        newApplicationCount += 1;
+      }
     }
   }
   await appTx.done;
@@ -213,8 +225,11 @@ export async function applyServerChanges(changes: JobApplication[], interviewCha
         await interviewTx.store.put(change);
       }
     }
+
     await interviewTx.done;
   }
+
+  return newApplicationCount;
 }
 
 // Interviews

@@ -51,6 +51,13 @@ interface ParsedJobDetails {
   workLocation: string;
 }
 
+interface ApplicationLogEntry {
+  company: string;
+  position: string;
+  status: string;
+  locationType: string;
+}
+
 interface LegacyApplicationRow {
   id: string | number;
   company: string;
@@ -72,6 +79,25 @@ interface LegacyApplicationRow {
   is_deleted: number | null;
   updated_at: number | null;
   created_at: string | number | null;
+}
+
+/**
+ * Logs a client-originated insert count and a concise timestamped summary for
+ * each inserted application.
+ */
+function logClientApplicationAdditions(applications: ApplicationLogEntry[]): void {
+  console.info(`[Sync] New applications added from client: ${applications.length}`);
+  const loggedAt = new Date();
+  for (const application of applications) {
+    console.info('[Sync] New application from client', {
+      date: loggedAt.toLocaleDateString(),
+      time: loggedAt.toLocaleTimeString(),
+      companyName: application.company,
+      position: application.position,
+      status: application.status,
+      workLocationType: application.locationType,
+    });
+  }
 }
 
 /**
@@ -466,10 +492,14 @@ async function startServer() {
   app.use(express.json({ limit: '10mb' }));
   app.post("/api/parse-job", handleParseJobRequest);
 
-  // Sync Endpoint
+  /**
+   * Accepts client changes in batches, logs new server inserts, and returns
+   * server changes newer than the client's last synchronization version.
+   */
   app.post("/api/sync", (req, res) => {
     const { last_sync_version, changes, interview_changes } = req.body;
     const syncVer = Number(last_sync_version) || 0;
+    const newApplicationsFromClient: ApplicationLogEntry[] = [];
 
     // 1. Process incoming changes from client
     if (changes && Array.isArray(changes)) {
@@ -507,6 +537,14 @@ async function startServer() {
 
           if (!serverItem || (item.updated_at && (!serverItem.updated_at || item.updated_at > serverItem.updated_at))) {
             maxVer++;
+            if (!serverItem) {
+              newApplicationsFromClient.push({
+                company: item.company,
+                position: item.position,
+                status: item.status || 'Applied',
+                locationType: item.location_type || 'OnSite',
+              });
+            }
             insertOrUpdate.run({
               id: item.id,
               company: item.company,
@@ -534,6 +572,9 @@ async function startServer() {
       });
 
       transaction(changes);
+      if (changes.length > 0) {
+        logClientApplicationAdditions(newApplicationsFromClient);
+      }
     }
 
     if (interview_changes && Array.isArray(interview_changes)) {
@@ -659,10 +700,14 @@ async function startServer() {
     }
   });
 
-  // Push individual application endpoint
+  /**
+   * Pushes one application from the client and logs it when it creates a new
+   * server record.
+   */
   app.post("/api/applications/:id/push", (req, res) => {
     const { id } = req.params;
     const app = req.body;
+    const existingApplication = db.prepare("SELECT id FROM applications WHERE id = ?").get(id);
     const version = getNextVersion();
     const now = Date.now();
 
@@ -709,6 +754,15 @@ async function startServer() {
       0,
       now
     );
+
+    if (!existingApplication) {
+      logClientApplicationAdditions([{
+        company: app.company,
+        position: app.position,
+        status: app.status || 'Applied',
+        locationType: app.location_type || 'OnSite',
+      }]);
+    }
 
     res.json({ success: true, id });
   });

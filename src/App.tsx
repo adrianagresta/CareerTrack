@@ -86,12 +86,26 @@ export default function App() {
     }
   };
 
+  /**
+   * Saves a new or updated application, logs its concise submission details,
+   * and returns the user to the main view.
+   */
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       await db.saveApplication({
         ...formData,
         id: editingApp?.id
+      });
+
+      const submittedAt = new Date();
+      console.info(`[Application] ${editingApp ? 'Updated' : 'Created'}`, {
+        date: submittedAt.toLocaleDateString(),
+        time: submittedAt.toLocaleTimeString(),
+        companyName: formData.company,
+        position: formData.position,
+        status: formData.status,
+        workLocationType: formData.location_type ?? 'OnSite',
       });
 
       await fetchApplications();

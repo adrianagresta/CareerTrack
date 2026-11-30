@@ -1,7 +1,16 @@
 import React from 'react';
-import { JobApplication, ApplicationStatus, NewApplication, Interview } from '../types';
-import { CheckCircle2, Upload, X, Plus, Calendar, Clock, Timer, MessageSquare, Trash2, Edit3, Globe } from 'lucide-react';
+import { JobApplication, ApplicationStatus, LocationType, NewApplication, Interview } from '../types';
+import { CheckCircle2, Upload, X, Plus, Calendar, Clock, Timer, MessageSquare, Trash2, Edit3, Globe, Sparkles } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+
+interface ParsedJobDetails {
+  jobTitle: string;
+  companyName: string;
+  maxSalary: number | null;
+  minSalary: number | null;
+  locationType: LocationType;
+  workLocation: string;
+}
 
 interface ApplicationFormProps {
   formData: NewApplication;
@@ -20,6 +29,10 @@ const formatDate = (dateStr: string) => {
   return new Date(year, month - 1, day).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 };
 
+/**
+ * Renders the application editor and interview controls, applying validated
+ * parsed job details to `formData` while keeping the parent state in sync.
+ */
 export const ApplicationForm: React.FC<ApplicationFormProps> = ({
   formData,
   setFormData,
@@ -32,6 +45,8 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
 }) => {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const [isFetchingPdf, setIsFetchingPdf] = React.useState(false);
+  const [isParsingJob, setIsParsingJob] = React.useState(false);
+  const [parseError, setParseError] = React.useState('');
 
   const isValidUrl = (url: string) => {
     try {
@@ -95,6 +110,57 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
     }
   };
 
+  /**
+   * Requests parsed job details for the current URL and updates the matching
+   * application fields without replacing values the model could not identify.
+   */
+  const handleParseJob = async () => {
+    const jobUrl = formData.url;
+    if (!jobUrl || !isValidUrl(jobUrl)) {
+      setParseError('Enter a valid URL in the Job URL field first.');
+      return;
+    }
+
+    setIsParsingJob(true);
+    setParseError('');
+    try {
+      const response = await fetch('/api/parse-job', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: jobUrl }),
+      });
+      const data = await response.json() as Partial<ParsedJobDetails> & { error?: string };
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to parse the job posting.');
+      }
+
+      const updatedFormData = { ...formData };
+      if (typeof data.companyName === 'string' && data.companyName.trim()) {
+        updatedFormData.company = data.companyName.trim();
+      }
+      if (typeof data.jobTitle === 'string' && data.jobTitle.trim()) {
+        updatedFormData.position = data.jobTitle.trim();
+      }
+      if (typeof data.minSalary === 'number' && Number.isFinite(data.minSalary)) {
+        updatedFormData.salary_min = data.minSalary;
+      }
+      if (typeof data.maxSalary === 'number' && Number.isFinite(data.maxSalary)) {
+        updatedFormData.salary_max = data.maxSalary;
+      }
+      if (data.locationType === 'OnSite' || data.locationType === 'Hybrid' || data.locationType === 'Remote') {
+        updatedFormData.location_type = data.locationType;
+      }
+      if (typeof data.workLocation === 'string') {
+        updatedFormData.location = data.workLocation;
+      }
+      setFormData(updatedFormData);
+    } catch (error) {
+      setParseError(error instanceof Error ? error.message : 'Failed to parse the job posting.');
+    } finally {
+      setIsParsingJob(false);
+    }
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
@@ -140,6 +206,37 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
         </div>
 
         <form onSubmit={onSubmit} className="p-8 space-y-8">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3">
+            <div className="space-y-2 min-w-0">
+              <label className="text-sm font-semibold text-slate-700 block ml-1">Job URL</label>
+              <input
+                type="url"
+                value={formData.url ?? ''}
+                onChange={e => {
+                  setFormData({ ...formData, url: e.target.value });
+                  setParseError('');
+                }}
+                className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none transition-all placeholder:text-slate-400"
+                placeholder="https://company.com/careers/job-123"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={handleParseJob}
+              disabled={!isValidUrl(formData.url || '') || isParsingJob}
+              className={`flex items-center justify-center gap-2 px-6 py-3 border rounded-2xl font-semibold transition-all ${isValidUrl(formData.url || '') && !isParsingJob
+                  ? 'bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100 cursor-pointer shadow-sm active:scale-95'
+                  : 'bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed'
+                }`}
+            >
+              <Sparkles className="w-5 h-5" />
+              <span>{isParsingJob ? 'Parsing...' : 'Parse'}</span>
+            </button>
+          </div>
+          {parseError && (
+            <p className="text-sm text-rose-600 -mt-6" role="alert">{parseError}</p>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
             <div className="space-y-2">
               <label className="text-sm font-semibold text-slate-700 block ml-1">Company Name *</label>
@@ -251,17 +348,6 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
                 />
               </div>
             </div>
-          </div>
-
-          <div className="space-y-2">
-            <label className="text-sm font-semibold text-slate-700 block ml-1">Job URL</label>
-            <input
-              type="url"
-              value={formData.url ?? ''}
-              onChange={e => setFormData({ ...formData, url: e.target.value })}
-              className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none transition-all placeholder:text-slate-400"
-              placeholder="https://company.com/careers/job-123"
-            />
           </div>
 
           <div className="space-y-3">

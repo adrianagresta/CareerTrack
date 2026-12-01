@@ -26,6 +26,7 @@ export interface NewInterview {
 
 export interface JobApplication {
   id: string;
+  user_id: number;
   company: string;
   position: string;
   status: ApplicationStatus;
@@ -46,6 +47,27 @@ export interface JobApplication {
   updated_at: number; // timestamp
   created_at: string;
   interviews?: Interview[];
+}
+
+export interface UserAccount {
+  id: number;
+  first_name: string;
+  last_name: string;
+  login: string;
+  email: string;
+  is_active: boolean;
+  is_admin: boolean;
+}
+
+export interface ApplicationOwner {
+  id: number;
+  first_name: string;
+  last_name: string;
+}
+
+export interface SessionResponse {
+  user: UserAccount;
+  defaultOwnerId: number;
 }
 
 export interface NewApplication {

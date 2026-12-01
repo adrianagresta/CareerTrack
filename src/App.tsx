@@ -5,10 +5,11 @@ import {
   RefreshCw,
   Wifi,
   WifiOff,
-  AlertCircle
+  AlertCircle,
+  LogOut
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { JobApplication, NewApplication, NewInterview, Interview } from './types';
+import { ApplicationOwner, JobApplication, NewApplication, NewInterview, Interview, SessionResponse, UserAccount } from './types';
 import * as db from './db';
 import * as sync from './syncService';
 
@@ -16,10 +17,19 @@ import { MainView } from './components/MainView';
 import { TableView } from './components/TableView';
 import { ApplicationForm } from './components/ApplicationForm';
 import { InterviewForm } from './components/InterviewForm';
+import { LoginPage } from './components/LoginPage';
+import { AccessPage } from './components/AccessPage';
+import { SettingsPage } from './components/SettingsPage';
 
 export default function App() {
-  const [view, setView] = useState<'main' | 'table' | 'form' | 'interview'>('main');
+  const [view, setView] = useState<'main' | 'table' | 'form' | 'interview' | 'access' | 'settings'>('main');
   const [applications, setApplications] = useState<JobApplication[]>([]);
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [ownerGroups, setOwnerGroups] = useState<ApplicationOwner[]>([]);
+  const [selectedOwnerId, setSelectedOwnerId] = useState<number | null>(null);
+  const selectedOwnerRef = React.useRef<number | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState('');
   const [selectedApplicationIds, setSelectedApplicationIds] = useState<Set<string>>(new Set());
   const [bulkUpdateError, setBulkUpdateError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -64,25 +74,119 @@ export default function App() {
     notes: ''
   });
 
-  useEffect(() => {
-    fetchApplications();
-    const unsubscribe = sync.subscribeToSync((state) => {
-      setSyncState(state);
-      if (state.status === 'success') {
-        fetchApplications();
-      }
-    });
-    return unsubscribe;
-  }, []);
-
-  const fetchApplications = async () => {
+  /**
+   * Loads local applications for the selected owner group.
+   */
+  const fetchApplications = async (ownerId = selectedOwnerRef.current ?? undefined) => {
     try {
-      const data = await db.getApplications();
+      const data = await db.getApplications(ownerId);
       setApplications(data);
     } catch (error) {
       console.error('Failed to fetch applications:', error);
     } finally {
       setLoading(false);
+    }
+  };
+
+  /**
+   * Fetches owner groups available to the signed-in user.
+   */
+  const fetchOwnerGroups = async (): Promise<ApplicationOwner[]> => {
+    const response = await fetch('/api/access/owners');
+    const data = await response.json() as ApplicationOwner[] & { error?: string };
+    if (!response.ok) throw new Error(data.error || 'Could not load accessible application groups.');
+    return data;
+  };
+
+  /**
+   * Initializes local ownership, sync scope, and application view after login.
+   */
+  const initializeSession = async (session: SessionResponse) => {
+    await db.assignMissingApplicationOwner(session.defaultOwnerId);
+    const owners = await fetchOwnerGroups();
+    const initialOwner = owners.find(owner => owner.id === session.user.id) ?? owners[0];
+    if (!initialOwner) throw new Error('No accessible application groups were found.');
+
+    setCurrentUser(session.user);
+    setOwnerGroups(owners);
+    setSelectedOwnerId(initialOwner.id);
+    selectedOwnerRef.current = initialOwner.id;
+    sync.setAccessibleOwnerIds(owners.map(owner => owner.id));
+    setView('main');
+    await sync.performSync();
+    await fetchApplications(initialOwner.id);
+  };
+
+  /**
+   * Refreshes application groups after access grants change, selecting the
+   * signed-in user's group if the current selection was revoked.
+   */
+  const refreshOwnerGroups = async () => {
+    const owners = await fetchOwnerGroups();
+    const nextOwner = owners.find(owner => owner.id === selectedOwnerRef.current)
+      ?? owners.find(owner => owner.id === currentUser?.id)
+      ?? owners[0];
+    if (!nextOwner) throw new Error('No accessible application groups were found.');
+
+    setOwnerGroups(owners);
+    sync.setAccessibleOwnerIds(owners.map(owner => owner.id));
+    setSelectedOwnerId(nextOwner.id);
+    selectedOwnerRef.current = nextOwner.id;
+    await sync.performSync();
+    await fetchApplications(nextOwner.id);
+  };
+
+  useEffect(() => {
+    const unsubscribe = sync.subscribeToSync((state) => {
+      setSyncState(state);
+      if (state.status === 'success' && selectedOwnerRef.current !== null) {
+        fetchApplications(selectedOwnerRef.current);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    sync.setAccessibleOwnerIds([]);
+    fetch('/api/auth/me')
+      .then(async response => {
+        if (response.status === 401) return null;
+        const session = await response.json() as SessionResponse & { error?: string };
+        if (!response.ok) throw new Error(session.error || 'Could not restore the login session.');
+        return session;
+      })
+      .then(async session => {
+        if (active && session) await initializeSession(session);
+      })
+      .catch(error => {
+        if (active) setAuthError(error instanceof Error ? error.message : 'Could not restore the login session.');
+      })
+      .finally(() => {
+        if (active) setAuthLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  /**
+   * Ends the current server session and clears in-memory account context.
+   */
+  const handleLogout = async () => {
+    try {
+      const response = await fetch('/api/auth/logout', { method: 'POST' });
+      if (!response.ok) throw new Error('Could not sign out.');
+      sync.setAccessibleOwnerIds([]);
+      setCurrentUser(null);
+      setOwnerGroups([]);
+      setSelectedOwnerId(null);
+      selectedOwnerRef.current = null;
+      setApplications([]);
+      setView('main');
+    } catch (error) {
+      console.error('Failed to sign out:', error);
     }
   };
 
@@ -95,7 +199,8 @@ export default function App() {
     try {
       await db.saveApplication({
         ...formData,
-        id: editingApp?.id
+        id: editingApp?.id,
+        user_id: editingApp?.user_id ?? selectedOwnerId ?? undefined,
       });
 
       const submittedAt = new Date();
@@ -118,6 +223,9 @@ export default function App() {
     }
   };
 
+  /**
+   * Saves an interview and refreshes the associated application and status.
+   */
   const handleInterviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -142,7 +250,7 @@ export default function App() {
 
       // Update editingApp if we are editing
       if (editingApp) {
-        const updated = await db.getApplications();
+        const updated = await db.getApplications(editingApp.user_id);
         const freshApp = updated.find(a => a.id === editingApp.id);
         if (freshApp) setEditingApp(freshApp);
       }
@@ -222,13 +330,16 @@ export default function App() {
     }
   };
 
+  /**
+   * Deletes an interview and reloads the application it belonged to.
+   */
   const handleDeleteInterview = async (id: string) => {
     try {
       await db.deleteInterview(id);
       await fetchApplications();
 
       if (editingApp) {
-        const updated = await db.getApplications();
+        const updated = await db.getApplications(editingApp.user_id);
         const freshApp = updated.find(a => a.id === editingApp.id);
         if (freshApp) setEditingApp(freshApp);
       }
@@ -280,6 +391,35 @@ export default function App() {
     setView('interview');
   };
 
+  /**
+   * Clears any session-restoration error and initializes the newly signed-in user.
+   */
+  const handleLogin = async (session: SessionResponse) => {
+    setAuthError('');
+    await initializeSession(session);
+  };
+
+  /**
+   * Updates account state and refreshes the current user's owner label.
+   */
+  const handleAccountUpdated = (updatedUser: UserAccount) => {
+    setCurrentUser(updatedUser);
+    setOwnerGroups(owners => owners.map(owner => owner.id === updatedUser.id
+      ? { ...owner, first_name: updatedUser.first_name, last_name: updatedUser.last_name }
+      : owner));
+  };
+
+  /**
+   * Changes the displayed application owner and refreshes that owner's data.
+   */
+  const handleOwnerChange = async (ownerId: number) => {
+    setSelectedOwnerId(ownerId);
+    selectedOwnerRef.current = ownerId;
+    setSelectedApplicationIds(new Set());
+    await sync.performSync();
+    await fetchApplications(ownerId);
+  };
+
   const filteredApps = applications.filter(app => {
     const matchesSearch =
       app.company.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -315,6 +455,14 @@ export default function App() {
     }
   };
 
+  if (authLoading) {
+    return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading CareerTrack...</div>;
+  }
+
+  if (!currentUser) {
+    return <LoginPage onLogin={handleLogin} initialError={authError} />;
+  }
+
   return (
     <div className="min-h-screen bg-[#F8F9FA] text-slate-900 font-sans flex flex-col">
       {/* Header */}
@@ -337,16 +485,45 @@ export default function App() {
                 )}
               </div>
             </button>
-            <label className="sr-only" htmlFor="view-navigation">Navigate to view</label>
-            <select
-              id="view-navigation"
-              value={view === 'table' ? 'table' : 'main'}
-              onChange={event => setView(event.target.value === 'table' ? 'table' : 'main')}
-              className="px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold text-slate-700 shadow-sm focus:outline-none focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500"
-            >
-              <option value="main">Main View</option>
-              <option value="table">Table View</option>
-            </select>
+            <div className="flex items-center gap-2 sm:gap-3">
+              <label className="sr-only" htmlFor="application-owner">Application owner</label>
+              <select
+                id="application-owner"
+                value={selectedOwnerId ?? ''}
+                onChange={event => void handleOwnerChange(Number(event.target.value))}
+                className="max-w-40 px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold text-slate-700 shadow-sm focus:outline-none focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500"
+              >
+                {ownerGroups.map(owner => (
+                  <option key={owner.id} value={owner.id}>{owner.first_name} {owner.last_name}</option>
+                ))}
+              </select>
+              <label className="sr-only" htmlFor="view-navigation">Navigate to view</label>
+              <select
+                id="view-navigation"
+                value={view === 'table' ? 'table' : view === 'access' ? 'access' : view === 'settings' ? 'settings' : 'main'}
+                onChange={event => setView(
+                  event.target.value === 'table' ? 'table'
+                    : event.target.value === 'access' ? 'access'
+                      : event.target.value === 'settings' ? 'settings'
+                        : 'main',
+                )}
+                className="px-3 sm:px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold text-slate-700 shadow-sm focus:outline-none focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500"
+              >
+                <option value="main">Main View</option>
+                <option value="table">Table View</option>
+                <option value="access">Access</option>
+                <option value="settings">Settings</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                title="Sign out"
+                aria-label="Sign out"
+                className="p-2.5 bg-white border border-slate-200 rounded-xl text-slate-600 shadow-sm hover:text-rose-600 hover:border-rose-200"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
       </header>
@@ -391,6 +568,26 @@ export default function App() {
                 onWithdrawSelected={handleWithdrawSelected}
                 updateError={bulkUpdateError}
               />
+            </motion.div>
+          ) : view === 'access' ? (
+            <motion.div
+              key="access"
+              initial={{ opacity: 0, x: -20 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 20 }}
+              transition={{ duration: 0.2 }}
+            >
+              <AccessPage currentUser={currentUser} onAccessChanged={refreshOwnerGroups} />
+            </motion.div>
+          ) : view === 'settings' ? (
+            <motion.div
+              key="settings"
+              initial={{ opacity: 0, x: -20 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 20 }}
+              transition={{ duration: 0.2 }}
+            >
+              <SettingsPage currentUser={currentUser} onUpdated={handleAccountUpdated} />
             </motion.div>
           ) : view === 'form' ? (
             <motion.div
@@ -457,7 +654,7 @@ export default function App() {
                 </div>
                 <h3 className="text-2xl font-bold text-slate-900 mb-3">Push All Applications?</h3>
                 <p className="text-slate-500 mb-10 text-lg">
-                  Are you sure you wish to overwrite all server data with the contents of your local application data?
+                  Are you sure you wish to overwrite this owner's server data with their local application data?
                 </p>
                 <div className="flex flex-col sm:flex-row gap-3">
                   <button
@@ -469,7 +666,7 @@ export default function App() {
                   <button
                     onClick={() => {
                       setShowPushAllConfirm(false);
-                      sync.pushAllApplications();
+                      if (selectedOwnerId !== null) void sync.pushAllApplications(selectedOwnerId);
                     }}
                     className="flex-1 px-8 py-4 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-2xl shadow-xl shadow-blue-200 transition-all active:scale-95"
                   >
@@ -505,7 +702,7 @@ export default function App() {
                 </div>
                 <h3 className="text-2xl font-bold text-slate-900 mb-3">Pull All Applications?</h3>
                 <p className="text-slate-500 mb-10 text-lg">
-                  This will replace all client data with the applications and interviews on the server. Unsynced local changes will be lost.
+                  This will replace cached data for all accessible owners with their applications and interviews on the server. Unsynced local changes will be lost.
                 </p>
                 <div className="flex flex-col sm:flex-row gap-3">
                   <button
@@ -517,7 +714,7 @@ export default function App() {
                   <button
                     onClick={() => {
                       setShowPullAllConfirm(false);
-                      sync.pullAllApplications();
+                      void sync.pullAllApplications(ownerGroups.map(owner => owner.id));
                     }}
                     className="flex-1 px-8 py-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-2xl shadow-xl shadow-indigo-200 transition-all active:scale-95"
                   >
@@ -597,8 +794,8 @@ export default function App() {
             <button
               onClick={() => setShowPushAllConfirm(true)}
               disabled={syncState.status === 'syncing'}
-              title="Push all active local applications to the server."
-              aria-label="Push All: Push all active local applications to the server."
+              title="Push this owner's active local applications to the server."
+              aria-label="Push All: Push this owner's active local applications to the server."
               className={`flex items-center gap-2 group ${syncState.status === 'syncing' ? 'text-slate-300' : 'hover:text-indigo-600'
                 } transition-colors border-l border-slate-200 pl-6`}
             >

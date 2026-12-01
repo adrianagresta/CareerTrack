@@ -2,7 +2,7 @@ import { openDB, IDBPDatabase } from 'idb';
 import { JobApplication, NewInterview, Interview } from './types';
 
 const DB_NAME = 'CareerTrackDB';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 
 export interface SyncMeta {
   key: string;
@@ -82,12 +82,33 @@ function getDB() {
   return dbPromise;
 }
 
-export async function getApplications(): Promise<JobApplication[]> {
+/**
+ * Assigns pre-ownership local applications to the migrated App Admin account.
+ */
+export async function assignMissingApplicationOwner(ownerId: number): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction('applications', 'readwrite');
+  const apps = await tx.store.getAll();
+  for (const app of apps) {
+    if (!Number.isInteger(app.user_id)) {
+      app.user_id = ownerId;
+      app.dirty = 1;
+      await tx.store.put(app);
+    }
+  }
+  await tx.done;
+}
+
+/**
+ * Returns active applications owned by one or more requested accounts.
+ */
+export async function getApplications(ownerIds?: number | number[]): Promise<JobApplication[]> {
   const db = await getDB();
   const apps = await db.getAll('applications');
   const interviews = await db.getAll('interviews');
 
-  const activeApps = apps.filter(app => !app.is_deleted);
+  const owners = ownerIds === undefined ? undefined : new Set(Array.isArray(ownerIds) ? ownerIds : [ownerIds]);
+  const activeApps = apps.filter(app => !app.is_deleted && (!owners || owners.has(app.user_id)));
 
   // Join interviews to applications
   return activeApps.map(app => ({
@@ -96,16 +117,42 @@ export async function getApplications(): Promise<JobApplication[]> {
   })).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
 }
 
-export async function replaceAllData(applications: JobApplication[], interviews: Interview[], serverVersion: number) {
+/**
+ * Replaces the cached data for accessible owners while preserving other local
+ * users' records and advancing the shared server synchronization version.
+ */
+export async function replaceAllData(
+  applications: JobApplication[],
+  interviews: Interview[],
+  serverVersion: number,
+  accessibleOwnerIds: number[],
+): Promise<number> {
   const db = await getDB();
   const tx = db.transaction(['applications', 'interviews', 'sync_meta'], 'readwrite');
   const applicationStore = tx.objectStore('applications');
   const interviewStore = tx.objectStore('interviews');
 
-  await Promise.all([
-    applicationStore.clear(),
-    interviewStore.clear(),
-  ]);
+  const accessibleOwners = new Set(accessibleOwnerIds);
+  const existingApps = await applicationStore.getAll();
+  const existingApplicationIds = new Set(
+    existingApps
+      .filter(app => accessibleOwners.has(app.user_id) && !app.is_deleted)
+      .map(app => app.id),
+  );
+  const replacedApplicationIds = new Set<string>();
+  for (const app of existingApps) {
+    if (accessibleOwners.has(app.user_id)) {
+      replacedApplicationIds.add(app.id);
+      await applicationStore.delete(app.id);
+    }
+  }
+  const existingInterviews = await interviewStore.getAll();
+  for (const interview of existingInterviews) {
+    if (replacedApplicationIds.has(interview.application_id)) {
+      await interviewStore.delete(interview.id);
+    }
+  }
+
   for (const app of applications) {
     const { interviews: _interviews, ...application } = app;
     await applicationStore.put({ ...application, dirty: 0 });
@@ -115,6 +162,7 @@ export async function replaceAllData(applications: JobApplication[], interviews:
   }
   await tx.objectStore('sync_meta').put({ key: 'last_sync_version', value: serverVersion });
   await tx.done;
+  return applications.filter(app => !app.is_deleted && !existingApplicationIds.has(app.id)).length;
 }
 
 export async function getApplication(id: string): Promise<JobApplication | undefined> {
@@ -131,6 +179,7 @@ export async function saveApplication(app: Partial<JobApplication>): Promise<str
     ...existing,
     ...app,
     id: app.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2, 11)),
+    user_id: app.user_id ?? existing?.user_id,
     updated_at: now,
     version: existing?.version || 0,
     is_deleted: app.is_deleted || 0,
@@ -148,14 +197,19 @@ export async function deleteApplication(id: string) {
   if (app) {
     app.is_deleted = 1;
     app.updated_at = Date.now();
+    app.dirty = 1;
     await db.put('applications', app);
   }
 }
 
-export async function getDirtyApplications(): Promise<JobApplication[]> {
+/**
+ * Returns dirty application records limited to the currently accessible owners.
+ */
+export async function getDirtyApplications(ownerIds?: number[]): Promise<JobApplication[]> {
   const db = await getDB();
   const allApps = await db.getAll('applications');
-  return allApps.filter(app => app.dirty === 1 && !app.is_deleted);
+  const owners = ownerIds === undefined ? undefined : new Set(ownerIds);
+  return allApps.filter(app => app.dirty === 1 && (!owners || owners.has(app.user_id)));
 }
 
 /**

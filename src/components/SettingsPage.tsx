@@ -1,10 +1,39 @@
 import React from 'react';
 import { UserAccount } from '../types';
 
+interface StoredResume {
+  id: string;
+  name: string;
+  fileName: string;
+  dataUrl: string;
+  uploadedAt: string;
+}
+
+interface PendingResume {
+  file: File;
+  name: string;
+}
+
 interface SettingsPageProps {
   currentUser: UserAccount;
   onUpdated: (user: UserAccount) => void;
 }
+
+/**
+ * Reads a selected resume as a data URL for persistence in localStorage.
+ */
+const readResumeFile = (file: File): Promise<string> => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result === 'string') {
+      resolve(reader.result);
+    } else {
+      reject(new Error(`Could not read ${file.name}.`));
+    }
+  };
+  reader.onerror = () => reject(reader.error ?? new Error(`Could not read ${file.name}.`));
+  reader.readAsDataURL(file);
+});
 
 /**
  * Lets a signed-in user update their profile, login, and password.
@@ -20,6 +49,32 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onUpdat
   const [isSaving, setIsSaving] = React.useState(false);
   const [error, setError] = React.useState('');
   const [message, setMessage] = React.useState('');
+  const [resumes, setResumes] = React.useState<StoredResume[]>([]);
+  const [pendingResumes, setPendingResumes] = React.useState<PendingResume[]>([]);
+  const [resumeError, setResumeError] = React.useState('');
+  const [isLoadingResumes, setIsLoadingResumes] = React.useState(true);
+  const resumeStorageKey = `careertrack-resumes-${currentUser.id}`;
+
+  React.useEffect(() => {
+    try {
+      const savedResumes = localStorage.getItem(resumeStorageKey);
+      const parsed: unknown = savedResumes ? JSON.parse(savedResumes) : [];
+      if (!Array.isArray(parsed) || !parsed.every((resume): resume is StoredResume => (
+        typeof resume.id === 'string'
+        && typeof resume.name === 'string'
+        && typeof resume.fileName === 'string'
+        && typeof resume.dataUrl === 'string'
+        && typeof resume.uploadedAt === 'string'
+      ))) {
+        throw new Error('Saved resume data is invalid.');
+      }
+      setResumes(parsed);
+    } catch {
+      setResumeError('Could not load saved resumes from browser storage.');
+    } finally {
+      setIsLoadingResumes(false);
+    }
+  }, [resumeStorageKey]);
 
   /**
    * Saves profile changes and optionally verifies and updates the password.
@@ -84,6 +139,53 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onUpdat
       setError(caught instanceof Error ? caught.message : 'Could not save account settings.');
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  /**
+   * Converts selected files and persists their names and contents in localStorage.
+   */
+  const handleResumeUpload = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setResumeError('');
+
+    if (pendingResumes.some(resume => !resume.name.trim())) {
+      setResumeError('Enter a name for each resume before saving.');
+      return;
+    }
+
+    try {
+      const addedResumes = await Promise.all(pendingResumes.map(async ({ file, name }) => ({
+        id: crypto.randomUUID(),
+        name: name.trim(),
+        fileName: file.name,
+        dataUrl: await readResumeFile(file),
+        uploadedAt: new Date().toISOString(),
+      })));
+      const updatedResumes = [...resumes, ...addedResumes];
+      localStorage.setItem(resumeStorageKey, JSON.stringify(updatedResumes));
+      setResumes(updatedResumes);
+      setPendingResumes([]);
+    } catch (caught) {
+      setResumeError(caught instanceof Error
+        ? `Could not save resumes: ${caught.message}`
+        : 'Could not save resumes to browser storage. The files may exceed its storage capacity.');
+    }
+  };
+
+  /**
+   * Removes a saved resume and persists the remaining list.
+   */
+  const handleResumeRemove = (resumeId: string) => {
+    setResumeError('');
+    const updatedResumes = resumes.filter(resume => resume.id !== resumeId);
+    try {
+      localStorage.setItem(resumeStorageKey, JSON.stringify(updatedResumes));
+      setResumes(updatedResumes);
+    } catch (caught) {
+      setResumeError(caught instanceof Error
+        ? `Could not update saved resumes: ${caught.message}`
+        : 'Could not update saved resumes in browser storage.');
     }
   };
 
@@ -190,6 +292,82 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onUpdat
           {isSaving ? 'Saving...' : 'Save settings'}
         </button>
       </form>
+
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+        <div>
+          <h3 className="text-lg font-bold text-slate-900">Resumes</h3>
+          <p className="text-sm text-slate-500 mt-1">Upload resumes and give each one a name. They are stored in this browser.</p>
+        </div>
+
+        {resumeError && <p className="text-sm text-rose-600" role="alert">{resumeError}</p>}
+
+        <form onSubmit={handleResumeUpload} className="space-y-4">
+          <label className="block space-y-2 text-sm font-semibold text-slate-700">
+            <span>Add resumes</span>
+            <input
+              type="file"
+              multiple
+              accept=".pdf,.doc,.docx"
+              onChange={event => {
+                const files: File[] = event.currentTarget.files
+                  ? Array.from(event.currentTarget.files)
+                  : [];
+                setPendingResumes(files.map(file => ({
+                  file,
+                  name: file.name.replace(/\.[^.]+$/, ''),
+                })));
+                setResumeError('');
+              }}
+              className="block w-full text-sm text-slate-600 file:mr-4 file:px-4 file:py-2 file:rounded-lg file:border-0 file:bg-indigo-50 file:text-indigo-700 file:font-semibold hover:file:bg-indigo-100"
+            />
+          </label>
+
+          {pendingResumes.map((resume, index) => (
+            <label key={`${resume.file.name}-${index}`} className="block space-y-1 text-sm font-medium text-slate-700">
+              <span>Name for {resume.file.name}</span>
+              <input
+                required
+                value={resume.name}
+                onChange={event => setPendingResumes(current => current.map((item, itemIndex) => (
+                  itemIndex === index ? { ...item, name: event.target.value } : item
+                )))}
+                className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-indigo-500"
+              />
+            </label>
+          ))}
+
+          <button
+            type="submit"
+            disabled={pendingResumes.length === 0 || isLoadingResumes}
+            className="px-5 py-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 text-white font-bold rounded-xl"
+          >
+            Save resumes
+          </button>
+        </form>
+
+        <div className="space-y-2">
+          {isLoadingResumes ? (
+            <p className="text-sm text-slate-500">Loading saved resumes...</p>
+          ) : resumes.length === 0 ? (
+            <p className="text-sm text-slate-500">No resumes saved yet.</p>
+          ) : resumes.map(resume => (
+            <div key={resume.id} className="flex items-center justify-between gap-4 border-t border-slate-100 pt-3">
+              <div className="min-w-0">
+                <p className="font-semibold text-slate-800 truncate">{resume.name}</p>
+                <p className="text-sm text-slate-500 truncate">{resume.fileName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleResumeRemove(resume.id)}
+                className="shrink-0 text-sm font-semibold text-rose-600 hover:text-rose-700"
+                aria-label={`Remove ${resume.name}`}
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
     </section>
   );
 };

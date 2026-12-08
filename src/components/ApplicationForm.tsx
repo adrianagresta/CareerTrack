@@ -57,8 +57,11 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
     }
   };
 
-  const handleFetchPdf = async () => {
-    const jobUrl = formData.url;
+  /**
+   * Fetches a PDF for the current or supplied application data and attaches it.
+   */
+  const handleFetchPdf = async (applicationData: NewApplication = formData) => {
+    const jobUrl = applicationData.url;
     if (!jobUrl || !isValidUrl(jobUrl)) {
       alert('Please enter a valid URL in the Job URL field first.');
       return;
@@ -98,7 +101,7 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
       // Convert to Base64 and store in formData.pdf_data
       const reader = new FileReader();
       reader.onloadend = () => {
-        setFormData({ ...formData, pdf_data: reader.result as string });
+        setFormData({ ...applicationData, pdf_data: reader.result as string });
       };
       reader.readAsDataURL(file);
 
@@ -154,6 +157,7 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
         updatedFormData.location = data.workLocation;
       }
       setFormData(updatedFormData);
+      await handleFetchPdf(updatedFormData);
     } catch (error) {
       setParseError(error instanceof Error ? error.message : 'Failed to parse the job posting.');
     } finally {

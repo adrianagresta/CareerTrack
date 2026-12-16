@@ -4,7 +4,7 @@ import Database from "better-sqlite3";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import * as fs from "fs";
-import puppeteer, { type HTTPRequest } from "puppeteer";
+import puppeteer, { type ElementHandle, type HTTPRequest, type Page } from "puppeteer";
 import * as os from "os";
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
@@ -269,6 +269,64 @@ async function isSafePublicHttpUrl(rawUrl: string, hostCache: Map<string, Promis
 }
 
 /**
+ * Returns true when the given URL points to builtin.com or one of its subdomains.
+ */
+function isBuiltinHost(rawUrl: string): boolean {
+  try {
+    const hostname = new URL(rawUrl).hostname.toLowerCase();
+    return hostname === "builtin.com" || hostname.endsWith(".builtin.com");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Expands Built In's truncated job description by clicking the
+ * "Read Full Description" button when present and waiting 1 second.
+ */
+async function expandBuiltinJobDescription(page: Page): Promise<void> {
+  const buttonHandle = await page.evaluateHandle(() => {
+    const matchingButtons = Array.from(document.querySelectorAll("button")).filter((button) =>
+      Array.from(button.querySelectorAll("span")).some(
+        (span) => span.textContent?.trim() === "Read Full Description",
+      ),
+    );
+    const visibleButton = matchingButtons.find((button) => {
+      const style = window.getComputedStyle(button);
+      if (style.display === "none" || style.visibility === "hidden") {
+        return false;
+      }
+      const rect = button.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    });
+    return visibleButton ?? matchingButtons[0] ?? null;
+  });
+
+  try {
+    const buttonElement = buttonHandle.asElement() as ElementHandle<HTMLButtonElement> | null;
+    if (!buttonElement) {
+      return;
+    }
+
+    await page.evaluate((el) => {
+      (el as HTMLElement).scrollIntoView({ block: "center", inline: "center" });
+    }, buttonElement);
+
+    try {
+      await buttonElement.click();
+    } catch {
+      await page.evaluate((el) => {
+        (el as HTMLElement).click();
+      }, buttonElement);
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  } finally {
+    await buttonHandle.dispose();
+  }
+}
+
+/**
  * Retrieves visible job-posting text, using Built In's job-body container when
  * applicable. Throws when the page cannot be loaded or has no usable text.
  */
@@ -286,8 +344,7 @@ async function fetchJobDescription(url: string): Promise<string> {
     page.on("request", request => void continuePublicPageRequest(request, hostCache));
 
     await page.goto(url, { waitUntil: "networkidle2", timeout: 30000 });
-    const hostname = new URL(url).hostname.toLowerCase();
-    const isBuiltin = hostname === "builtin.com" || hostname.endsWith(".builtin.com");
+    const isBuiltin = isBuiltinHost(url);
     let description: string;
 
     if (isBuiltin) {
@@ -1192,6 +1249,10 @@ async function startServer() {
       
       // Navigate to the job URL
       await page.goto(url, { waitUntil: "networkidle2", timeout: 30000 });
+
+      if (isBuiltinHost(url) || isBuiltinHost(page.url())) {
+        await expandBuiltinJobDescription(page);
+      }
 
       // Generate PDF
       await page.pdf({

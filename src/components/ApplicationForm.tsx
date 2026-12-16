@@ -57,6 +57,9 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
     }
   };
 
+  const hasAttachedPdf = Boolean(formData.pdf_data);
+  const canFetchPdf = isValidUrl(formData.url || '') && !hasAttachedPdf && !isFetchingPdf;
+
   /**
    * Fetches a PDF for the current or supplied application data and attaches it.
    */
@@ -372,9 +375,9 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
               </label>
               <button
                 type="button"
-                onClick={handleFetchPdf}
-                disabled={!isValidUrl(formData.url || '') || isFetchingPdf}
-                className={`flex items-center justify-center gap-2 px-6 py-3 border rounded-2xl font-semibold transition-all ${isValidUrl(formData.url || '') && !isFetchingPdf
+                onClick={() => void handleFetchPdf()}
+                disabled={!canFetchPdf}
+                className={`flex items-center justify-center gap-2 px-6 py-3 border rounded-2xl font-semibold transition-all ${canFetchPdf
                     ? 'bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100 cursor-pointer shadow-sm active:scale-95'
                     : 'bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed'
                   }`}

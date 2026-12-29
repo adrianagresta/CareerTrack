@@ -17,6 +17,9 @@ let syncState: SyncState = {
 };
 
 let statusListeners: ((state: SyncState) => void)[] = [];
+let accessibleOwnerIds: number[] = [];
+let syncEnabled = false;
+let fullSyncRequired = true;
 
 export function subscribeToSync(callback: (state: SyncState) => void) {
   statusListeners.push(callback);
@@ -31,10 +34,27 @@ function notify() {
 }
 
 /**
+ * Enables background synchronization and limits it to accessible app owners.
+ */
+export function setAccessibleOwnerIds(ownerIds: number[]) {
+  const nextOwnerIds = [...new Set(ownerIds)];
+  const changed = nextOwnerIds.length !== accessibleOwnerIds.length ||
+    nextOwnerIds.some((ownerId, index) => ownerId !== accessibleOwnerIds[index]);
+  accessibleOwnerIds = nextOwnerIds;
+  syncEnabled = accessibleOwnerIds.length > 0;
+  if (changed) {
+    fullSyncRequired = true;
+    syncState = { status: 'idle', lastSyncTime: null, failedAttempts: 0 };
+    notify();
+  }
+}
+
+/**
  * Sends locally changed applications, applies server changes, and logs how
  * many active applications were newly received from the server.
  */
 export async function performSync(isManual: boolean = false) {
+  if (!syncEnabled) return;
   if (!isManual && syncState.status === 'offline' && syncState.failedAttempts >= MAX_ATTEMPTS) {
     // Don't auto-sync if hard-offline
     return;
@@ -44,10 +64,11 @@ export async function performSync(isManual: boolean = false) {
   notify();
 
   try {
-    const lastSyncVersion = await getSyncMeta('last_sync_version');
+    const storedSyncVersion = await getSyncMeta('last_sync_version');
+    const lastSyncVersion = fullSyncRequired ? 0 : storedSyncVersion;
 
     // 1. Push dirty applications individually to keep each request bounded
-    const dirtyApps = await getDirtyApplications();
+    const dirtyApps = await getDirtyApplications(accessibleOwnerIds);
     for (const app of dirtyApps) {
       try {
         const response = await fetch(`/api/applications/${app.id}/push`, {
@@ -80,6 +101,7 @@ export async function performSync(isManual: boolean = false) {
     // 3. Apply changes from server and log new active applications received
     let newApplicationsFromServer = await applyServerChanges(data.changes, data.interview_changes);
     await setSyncMeta('last_sync_version', data.server_version);
+    fullSyncRequired = false;
 
     // 4. Pull dirty applications from server, one at a time
     if (data.dirty_ids && data.dirty_ids.length > 0) {
@@ -137,14 +159,15 @@ export async function manualSync() {
 }
 
 // Push all applications to server
-export async function pushAllApplications() {
+export async function pushAllApplications(ownerId: number) {
+  if (!syncEnabled || !accessibleOwnerIds.includes(ownerId)) return;
   syncState = { ...syncState, status: 'syncing' };
   notify();
 
   try {
     const db = await initDB();
     const allApps = await db.getAll('applications');
-    const activeApps = allApps.filter(app => !app.is_deleted);
+    const activeApps = allApps.filter(app => !app.is_deleted && app.user_id === ownerId);
 
     // Push each application to server
     for (const app of activeApps) {
@@ -195,7 +218,8 @@ export async function pushAllApplications() {
  * Replaces local application data with a server snapshot and logs the number
  * of applications imported.
  */
-export async function pullAllApplications() {
+export async function pullAllApplications(ownerIds: number[]) {
+  if (!syncEnabled || ownerIds.some(ownerId => !accessibleOwnerIds.includes(ownerId))) return;
   syncState = { ...syncState, status: 'syncing' };
   notify();
 
@@ -214,8 +238,13 @@ export async function pullAllApplications() {
       throw new Error('Invalid server snapshot');
     }
 
-    await replaceAllData(snapshot.applications, snapshot.interviews, snapshot.server_version);
-    console.info('[Sync] Applications added from server snapshot:', snapshot.applications.length);
+    const newApplicationsFromServer = await replaceAllData(
+      snapshot.applications,
+      snapshot.interviews,
+      snapshot.server_version,
+      ownerIds,
+    );
+    console.info('[Sync] New applications added from server snapshot:', newApplicationsFromServer);
     syncState = {
       status: 'success',
       lastSyncTime: Date.now(),
@@ -243,7 +272,7 @@ export async function pullAllApplications() {
 
 // Background sync interval
 setInterval(() => {
-  if (syncState.status !== 'offline') {
+  if (syncEnabled && syncState.status !== 'offline') {
     performSync();
   }
 }, 30000); // Every 30 seconds

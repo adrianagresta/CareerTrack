@@ -57,8 +57,14 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
     }
   };
 
-  const handleFetchPdf = async () => {
-    const jobUrl = formData.url;
+  const hasAttachedPdf = Boolean(formData.pdf_data);
+  const canFetchPdf = isValidUrl(formData.url || '') && !hasAttachedPdf && !isFetchingPdf;
+
+  /**
+   * Fetches a PDF for the current or supplied application data and attaches it.
+   */
+  const handleFetchPdf = async (applicationData: NewApplication = formData) => {
+    const jobUrl = applicationData.url;
     if (!jobUrl || !isValidUrl(jobUrl)) {
       alert('Please enter a valid URL in the Job URL field first.');
       return;
@@ -98,7 +104,7 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
       // Convert to Base64 and store in formData.pdf_data
       const reader = new FileReader();
       reader.onloadend = () => {
-        setFormData({ ...formData, pdf_data: reader.result as string });
+        setFormData({ ...applicationData, pdf_data: reader.result as string });
       };
       reader.readAsDataURL(file);
 
@@ -154,6 +160,7 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
         updatedFormData.location = data.workLocation;
       }
       setFormData(updatedFormData);
+      await handleFetchPdf(updatedFormData);
     } catch (error) {
       setParseError(error instanceof Error ? error.message : 'Failed to parse the job posting.');
     } finally {
@@ -368,9 +375,9 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
               </label>
               <button
                 type="button"
-                onClick={handleFetchPdf}
-                disabled={!isValidUrl(formData.url || '') || isFetchingPdf}
-                className={`flex items-center justify-center gap-2 px-6 py-3 border rounded-2xl font-semibold transition-all ${isValidUrl(formData.url || '') && !isFetchingPdf
+                onClick={() => void handleFetchPdf()}
+                disabled={!canFetchPdf}
+                className={`flex items-center justify-center gap-2 px-6 py-3 border rounded-2xl font-semibold transition-all ${canFetchPdf
                     ? 'bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100 cursor-pointer shadow-sm active:scale-95'
                     : 'bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed'
                   }`}

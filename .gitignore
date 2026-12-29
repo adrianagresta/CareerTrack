@@ -10,3 +10,4 @@ coverage/
 *.db.bak
 *.db.*.bak
 *.db.bak2
+*.db.bak*

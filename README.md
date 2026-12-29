@@ -1,117 +1,143 @@
-# CareerTrack 🚀
+# CareerTrack
 
-**CareerTrack** is a modern, offline-first job application and interview pipeline tracker. Built to keep your job search organized, efficient, and private, it offers a seamless interface that functions completely offline while automatically syncing with a local backend database when online.
+CareerTrack is a local-first job application tracker built with React, TypeScript,
+Express, SQLite, and IndexedDB. It supports application and interview management,
+status dashboards, offline editing, synchronization, account access controls,
+resume storage, job-page PDF capture, and job-detail parsing.
 
----
+## Features
 
-## 📖 High-Level Overview
+- Application pipeline with status counts, search, filters, card and table views,
+  bulk updates/deletion, and editable application details.
+- Interview scheduling and notes associated with applications.
+- Account authentication with seven-day session cookies.
+- Application ownership and access grants between users; administrators can
+  manage users and access.
+- Local IndexedDB storage for offline use and background synchronization with
+  the Express/SQLite backend.
+- Puppeteer-based PDF capture for public HTTP(S) job pages.
+- Job-page parsing through a local LM Studio OpenAI-compatible API.
+- Resume file/name storage in browser local storage.
 
-CareerTrack operates on a **local-first** architecture. Key features of this architecture include:
-- **Instant UI Updates**: All write/edit operations commit immediately to a browser-based **IndexedDB** database, ensuring zero lag.
-- **Offline Operations**: You can fully manage applications, log interviews, and update salary information without an active internet connection.
-- **Auto-Sync Engine**: A background synchronization loop runs every 30 seconds (with manual overrides) to push offline modifications to a local **SQLite** database via a custom replication protocol.
-- **Web Scraping to PDF**: The app includes a built-in headless browser integration (**Puppeteer**) that scrapes job listings and archives them as PDF files directly in your application records.
+## Technology
 
----
+| Area | Technologies |
+| --- | --- |
+| Frontend | React 19, TypeScript, Vite, Tailwind CSS 4, Framer Motion, Lucide React |
+| Local client storage | IndexedDB via `idb`; resume data in local storage |
+| Backend | Node.js, Express |
+| Server database | SQLite via `better-sqlite3` |
+| Browser/PDF tools | Puppeteer |
+| Job parsing | LM Studio OpenAI-compatible chat completions API |
 
-## 🛠️ Technology Stack
+## Prerequisites
 
-| Component | Technology | Description |
-| :--- | :--- | :--- |
-| **Frontend Core** | **React 19 & TypeScript** | Component-driven, typed user interface build. |
-| **Build Tooling** | **Vite** | Ultra-fast build tool and local dev server setup. |
-| **Styling** | **Tailwind CSS v4** | Clean, responsive styling with native `@tailwindcss/vite` integration. |
-| **Animations** | **Framer Motion** | Fluid dashboard transitions and card lists. |
-| **Icons** | **Lucide React** | Modern, unified SVG iconography. |
-| **Client Database** | **IndexedDB (`idb`)** | Client-side transactional storage enabling offline persistence. |
-| **Backend Core** | **Node.js & Express** | RESTful synchronization endpoints. |
-| **Backend Database**| **SQLite (`better-sqlite3`)** | Persistent local server-side database. |
-| **Scraper / PDF Engine** | **Puppeteer** | Headless Chrome browser to generate job post PDFs dynamically from URLs. |
+- Node.js 18 or newer
+- npm
+- Chromium support required by Puppeteer
+- Optional: LM Studio with a compatible model loaded for job-detail parsing
 
----
+The job parser is currently configured for:
 
-## ✨ Features & Functionality
+- Base URL: `http://127.0.0.1:1234/v1/chat/completions`
+- Model: `qwen/qwen3.5-9b`
 
-### 1. Interactive Pipeline Dashboard
-- **Live Stats Grid**: Visual summary of total opportunities categorised by status (*Wishlist, Applied, Interviewing, Offer, Rejected, Withdrawn*).
-- **Interactive Filtering**: Click any card in the stats grid to instantly filter your board.
-- **Dynamic Search**: Instantly query applications by company name, position, or physical location.
+PDF capture and application parsing reject private, loopback, link-local,
+reserved, and other non-public target addresses.
 
-### 2. Comprehensive Application Management
-- Track crucial role metrics: **Company name**, **Position**, **Status**, **Applied Date**, **Location**, and **Work Location Type** (*On-site, Hybrid, Remote*).
-- **Salary Tracking**: Distinguish between the **job listing's range** (Min/Max) and **your desired range** (Min/Max) to stay aligned with financial goals.
-- **Attachment Storage**: Save job post PDFs for future reference. Upload local files (up to 5MB) or use the automated PDF generator.
+## Setup and development
 
-### 3. Automated Web-to-PDF Archiver (Puppeteer)
-- Tired of job advertisements disappearing online? Input any job URL and click **Fetch job PDF**.
-- The Express backend spins up a headless Puppeteer browser, visits the URL, prints the page to a PDF buffer, and saves it directly to your application record as a Base64-encoded string.
+1. Install dependencies:
 
-### 4. Detail-Oriented Interview Logging
-- Log multiple interviews for each job application.
-- Track **Interview Type** (*Phone Screen, Recruiter Screen, Technical, On-Site, Panel, Final*), **Date**, **Time**, **Duration**, and personal **Notes**.
-
-### 5. Offline-First Custom Sync System
-- Front-end utilizes dirty-state flags (`dirty: 1`) to mark newly updated records.
-- Synchronizes with `/api/sync` on the Express backend using version stamps to resolve updates:
-  - Client pushes local changes one-by-one.
-  - Server processes, resolves conflict versions, and replies with incoming changes.
-  - Server indicates server-side dirty IDs so clients can sync back-end modifications.
-
----
-
-## 🗄️ Database Architecture
-
-CareerTrack manages data synchronization using three tables. The SQLite backend automatically sets up and performs migrations for:
-
-### `applications`
-Stores core job listing information and Base64-encoded PDF data:
-- `id` (TEXT PRIMARY KEY) - Generated UUIDs
-- `company` & `position` (TEXT)
-- `status` (TEXT) - Current application status
-- `location` & `location_type` (TEXT) - Location details
-- `salary_min`, `salary_max`, `desired_salary_min`, `desired_salary_max` (INTEGER)
-- `pdf_data` (TEXT) - Base64 encoded job posting PDF
-- `version` (INTEGER) - Sync version stamp
-- `dirty` & `is_deleted` (INTEGER) - Sync flags
-
-### `interviews`
-Log of interview phases associated with specific applications:
-- `id` (TEXT PRIMARY KEY)
-- `application_id` (TEXT FOREIGN KEY)
-- `date` & `time` & `type` (TEXT)
-- `duration` (INTEGER)
-- `notes` (TEXT)
-- `version` (INTEGER)
-
-### `sync_meta`
-Metadata to coordinate sync transactions:
-- `key` (TEXT PRIMARY KEY)
-- `value` (INTEGER) - Current global database state version
-
----
-
-## 🚀 Getting Started
-
-### Prerequisites
-Ensure you have **Node.js** (v18+) and **npm** installed.
-
-### Installation & Run
-
-1. Clone the repository and install the dependencies:
    ```bash
    npm install
    ```
 
-2. Create a local environment file (optional):
-   ```bash
-   cp .env.example .env
-   ```
+2. Start the development server:
 
-3. Start the application in development mode:
    ```bash
    npm run dev
    ```
-   *This starts the Express server which binds automatically to `0.0.0.0:3000` and serves the front-end application.*
 
-> [!WARNING]
-> By default, the application binds to `0.0.0.0`. This is helpful for accessing your board from other devices on your home network, but it should be restricted to `127.0.0.1` in public networks. Change the `app.listen(...)` call in `server.ts` to `"127.0.0.1"` if you wish to run only on localhost.
+   The Express server starts on `http://0.0.0.0:3000` and runs Vite middleware
+   in development mode. Open `http://localhost:3000`.
+
+3. If job-detail parsing is needed, start LM Studio and load
+   `qwen2.5-coder-7b-instruct`, with its local API server listening on port
+   1234. The model name and endpoint are currently fixed in `server.ts`.
+
+No environment file is required for the default local setup. `NODE_ENV=production`
+uses the production Express static-server path instead of Vite middleware.
+
+## First login
+
+On first startup, if no user with login `appadmin` exists, the server creates:
+
+- Login: `appadmin`
+- Password: `Password123`
+
+Change this default password immediately for any persistent or shared
+installation through the Settings page. The existing database and account data
+are in `career_track.db`.
+
+## Scripts
+
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Run the Express/Vite development server |
+| `npm run lint` | Run the root TypeScript check (`tsc --noEmit`) |
+| `npm run build` | Build the frontend to `dist/` |
+| `npm run build:server` | Compile `server.ts` to `dist/server.js` |
+| `npm run preview` | Preview the Vite frontend build |
+| `npm start` | Run `dist/server.js` with Node.js |
+
+For a production build, run `npm run build` and `npm run build:server`, then
+set `NODE_ENV=production` and run `npm start`. Because the compiled server and
+frontend currently share `dist/`, verify the static asset layout if the
+production server returns only API responses or blank pages.
+
+## Data and synchronization
+
+- `career_track.db` is the SQLite database opened relative to the process working
+  directory.
+- Applications, interviews, users, sessions, access grants, and sync metadata
+  are maintained in SQLite.
+- Browser changes are stored in IndexedDB and synchronized through `/api/sync`,
+  push/pull, and snapshot endpoints.
+- The UI performs background synchronization and also exposes manual sync,
+  push-all, and pull-all operations.
+- Offline changes remain in the browser until synchronization succeeds.
+- SQLite and IndexedDB should be backed up or migrated carefully; application
+  startup includes migrations for older database layouts.
+
+The repository also contains database backup files and log output such as
+`career_track.db.bak*` and `error.log`. These are runtime/local artifacts and
+should not be treated as the source of application code.
+
+## API overview
+
+The Express server exposes authentication and account routes, access/user
+management, application and interview CRUD, synchronization, PDF capture, and
+job parsing. Key route groups include:
+
+- `/api/auth/*` - login, session, and logout
+- `/api/account` - account updates
+- `/api/access/*` - access grants and accessible owners
+- `/api/users/*` - user administration
+- `/api/applications/*` - application CRUD, push/pull, and snapshots
+- `/api/interviews/*` - interview CRUD
+- `/api/sync` - incremental synchronization
+- `/api/fetch-pdf` - public job-page PDF capture
+- `/api/parse-job` - LM Studio-backed job parsing
+
+## Security and deployment notes
+
+- This project is designed for a trusted local/network environment. The default
+  Express listen address is `0.0.0.0:3000`, not a production internet deployment.
+- Authentication sessions are cookie-based and expire after seven days.
+- Passwords are stored using scrypt.
+- Change the default `appadmin` password and restrict network exposure before
+  sharing the application on an untrusted network.
+- Job-page fetching includes SSRF-oriented public-address checks, but the
+  application does not by itself provide HTTPS termination, reverse-proxy
+  hardening, or multi-host deployment configuration.

@@ -403,7 +403,7 @@ async function parseJobDescription(description: string): Promise<ParsedJobDetail
     headers: { "Content-Type": "application/json" },
     signal: AbortSignal.timeout(120000),
     body: JSON.stringify({
-      model: "qwen2.5-coder-7b-instruct",
+      model: "qwen/qwen3-4b-2507",
       temperature: 0.1,
       response_format: {
         type: "json_schema",

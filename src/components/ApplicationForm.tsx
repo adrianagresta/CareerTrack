@@ -119,6 +119,8 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
   /**
    * Requests parsed job details for the current URL and updates the matching
    * application fields without replacing values the model could not identify.
+   * A complete non-zero listing salary range also sets the minimum desired salary
+   * to its midpoint.
    */
   const handleParseJob = async () => {
     const jobUrl = formData.url;
@@ -152,6 +154,16 @@ export const ApplicationForm: React.FC<ApplicationFormProps> = ({
       }
       if (typeof data.maxSalary === 'number' && Number.isFinite(data.maxSalary)) {
         updatedFormData.salary_max = data.maxSalary;
+      }
+      if (
+        typeof data.minSalary === 'number' &&
+        Number.isFinite(data.minSalary) &&
+        data.minSalary !== 0 &&
+        typeof data.maxSalary === 'number' &&
+        Number.isFinite(data.maxSalary) &&
+        data.maxSalary !== 0
+      ) {
+        updatedFormData.desired_salary_min = (data.minSalary + data.maxSalary) / 2;
       }
       if (data.locationType === 'OnSite' || data.locationType === 'Hybrid' || data.locationType === 'Remote') {
         updatedFormData.location_type = data.locationType;
